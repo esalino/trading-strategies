@@ -130,13 +130,10 @@ yoy(quarters, back) =>
     prior = i >= 4 ? quarters.get(i - 4) : na
     not na(prior) and prior != 0 ? 100 * (quarters.get(i) - prior) / math.abs(prior) : na
 
-// 2 quarter rolling average of YoY growth
-yoy_avg2(quarters, back) => (yoy(quarters, back) + yoy(quarters, back + 1)) / 2
-
-// 1 when the 2Q average rose vs the quarter before, -1 when it fell (or was flat), na without data
+// 1 when YoY growth rose vs the quarter before, -1 when it fell (or was flat), na without data
 trend_dir(quarters, back) =>
-    cur = yoy_avg2(quarters, back)
-    prev = yoy_avg2(quarters, back + 1)
+    cur = yoy(quarters, back)
+    prev = yoy(quarters, back + 1)
     na(cur) or na(prev) ? na : cur > prev ? 1 : -1
 
 // "3 qtrs", or "3+ qtrs" when the count reached the oldest data loaded and may run further back
@@ -158,22 +155,22 @@ growth_streak(quarters, threshold) =>
 // Direction of the YoY growth trend (1 up, -1 down, na) and how many quarters in a row it
 // has kept that direction, regardless of size, plus a table note
 growth_trend(quarters) =>
-    // quarters that have a direction: each needs its own YoY plus the two before it
-    comparable = math.max(quarters.size() - 6, 0)
+    // quarters that have a direction: each needs its own YoY plus the one before it
+    comparable = math.max(quarters.size() - 5, 0)
     dir = trend_dir(quarters, 0)
     len = 0
     while len < comparable and trend_dir(quarters, len) == dir
         len += 1
     note = quarters.size() == 0 ? "no data" :
-         comparable == 0 ? "need 7 quarters, have " + str.tostring(quarters.size()) :
+         comparable == 0 ? "need 6 quarters, have " + str.tostring(quarters.size()) :
          na(dir) ? "n/a" :
-         (dir == 1 ? "up " : "down ") + qtrs_str(len, len == comparable) + ", 2Q avg " + str.tostring(yoy_avg2(quarters, 0), "#.0") + "% vs " + str.tostring(yoy_avg2(quarters, 1), "#.0") + "%"
+         (dir == 1 ? "up " : "down ") + qtrs_str(len, len == comparable) + ", YoY " + str.tostring(yoy(quarters, 0), "#.0") + "% vs " + str.tostring(yoy(quarters, 1), "#.0") + "%"
     [dir, note]
 
 // 8. Diluted EPS growth vs the same quarter a year earlier is at or above threshold
 // for at least the most recent n quarters in a row
-// 10. YoY diluted EPS growth is trending up: the 2 quarter rolling average of YoY growth
-// is higher than the previous quarter's 2 quarter average
+// 10. YoY diluted EPS growth is trending up: the latest quarter's YoY growth is higher
+// than the previous quarter's YoY growth
 var groupEPS = 'EPS growth'
 eps_growth_threshold = input.float(20, "Min YoY diluted EPS growth (%)", group=groupEPS)
 eps_min_quarters = input.int(1, "Min consecutive quarters", minval=1, group=groupEPS)
@@ -184,12 +181,12 @@ eps_quarters = quarterly("EARNINGS_PER_SHARE_DILUTED")
 is_eps_growth_above_threshold = eps_streak >= eps_min_quarters
 is_eps_trend_up = eps_trend == 1
 
-// 11. YoY revenue growth is trending up (2 quarter rolling average, as for EPS)
+// 11. YoY revenue growth is trending up (latest vs previous quarter, as for EPS)
 revenue_quarters = quarterly("TOTAL_REVENUE")
 [revenue_trend, revenue_trend_note] = growth_trend(revenue_quarters)
 is_revenue_trend_up = revenue_trend == 1
 
-// 12. YoY net margin growth is trending up (2 quarter rolling average, as for EPS)
+// 12. YoY net margin growth is trending up (latest vs previous quarter, as for EPS)
 [net_margin_trend, net_margin_trend_note] = growth_trend(quarterly("NET_MARGIN"))
 is_net_margin_trend_up = net_margin_trend == 1
 
@@ -316,9 +313,9 @@ if barstate.islast
     fn_fill_check(T, 7, 'Weighted RS at least ' + str.tostring(rs_threshold) + '%', is_weighted_rs_above_threshold, weighted_rs_str)
     fn_fill_check(T, 8, 'Diluted EPS up at least ' + str.tostring(eps_growth_threshold) + '% YoY for last ' + str.tostring(eps_min_quarters) + ' qtr(s)', is_eps_growth_above_threshold, eps_note)
     fn_fill_check(T, 9, 'Avg volume (' + str.tostring(avg_volume_length) + ' days) at least ' + str.tostring(min_avg_volume, format.volume), is_avg_volume_above_threshold, avg_volume_str)
-    fn_fill_check(T, 10, 'Diluted EPS YoY growth trending up (2Q avg)', is_eps_trend_up, eps_trend_note)
-    fn_fill_check(T, 11, 'Revenue YoY growth trending up (2Q avg)', is_revenue_trend_up, revenue_trend_note)
-    fn_fill_check(T, 12, 'Net margin YoY growth trending up (2Q avg)', is_net_margin_trend_up, net_margin_trend_note)
+    fn_fill_check(T, 10, 'Diluted EPS YoY growth trending up', is_eps_trend_up, eps_trend_note)
+    fn_fill_check(T, 11, 'Revenue YoY growth trending up', is_revenue_trend_up, revenue_trend_note)
+    fn_fill_check(T, 12, 'Net margin YoY growth trending up', is_net_margin_trend_up, net_margin_trend_note)
     fn_fill_check(T, 13, 'Latest qtr EPS beat estimate', is_earnings_beat, surprise_note)
     fn_fill_check(T, 14, 'Latest qtr diluted EPS positive', is_latest_eps_positive, latest_eps_note)
     fn_fill_check(T, 15, 'Latest qtr revenue up at least ' + str.tostring(revenue_growth_threshold) + '% YoY', is_revenue_growth_above_threshold, revenue_note)
