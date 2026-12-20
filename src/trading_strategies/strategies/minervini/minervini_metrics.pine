@@ -66,7 +66,7 @@ w1 = input.float(40, "Weight: 3-month excess return",  minval=0, group=groupRS, 
 w2 = input.float(20, "Weight: 6-month excess return",  minval=0, group=groupRS, display=display.none)
 w3 = input.float(20, "Weight: 9-month excess return",  minval=0, group=groupRS, display=display.none)
 w4 = input.float(20, "Weight: 12-month excess return", minval=0, group=groupRS, display=display.none)
-rs_threshold = input.float(10, "Weighted RS threshold (%)", group=groupRS)
+rs_threshold = input.float(5, "Weighted RS threshold (%)", group=groupRS)
 
 // Current close plus closes ~3/6/9/12 months ago (63/126/189/252 trading days).
 // Always pulled from daily data so the lookbacks stay correct on any chart timeframe.

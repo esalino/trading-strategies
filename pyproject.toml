@@ -8,7 +8,9 @@ dependencies = []
 
 [project.scripts]
 trading-strategies = "trading_strategies:main"
-minervini-scan = "trading_strategies.strategies.minervini.scan:main"
+minervini-fetch = "trading_strategies.strategies.minervini.fetch:main"
+minervini-run = "trading_strategies.strategies.minervini.run:main"
+minervini-scan ="trading_strategies.strategies.minervini.scan:main"
 minervini-watchlist = "trading_strategies.strategies.minervini.watchlist:main"
 
 [build-system]

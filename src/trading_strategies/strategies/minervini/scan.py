@@ -10,6 +10,9 @@ visible on the active chart.
 
     uv run minervini-scan                      # newest CSV in data/
     uv run minervini-scan path/to/export.csv --limit 5
+
+To fetch a fresh list from the screener first and then scan it, use
+minervini-run (run.py).
 """
 
 import argparse
@@ -103,20 +106,20 @@ def newest_csv(directory: Path) -> Path:
     return csvs[-1]
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("csv", nargs="?", type=Path,
-                        help=f"TradingView screener export (default: newest CSV in {DATA_DIR})")
-    parser.add_argument("--out", type=Path, help="JSONL output path (default: results/scan_<timestamp>.jsonl)")
+def add_scan_options(parser: argparse.ArgumentParser) -> None:
+    """Options shared with the minervini-run wrapper."""
     parser.add_argument("--limit", type=int, help="Only scan the first N symbols")
     parser.add_argument("--timeout", type=float, default=30,
                         help="Seconds to wait for the indicator after each symbol switch (default: 30)")
     parser.add_argument("--poll", type=float, default=0.5, help="Seconds between table reads (default: 0.5)")
-    args = parser.parse_args()
 
-    csv_path = args.csv or newest_csv(DATA_DIR)
-    rows = read_screener_csv(csv_path)[: args.limit]
-    out_path = args.out or RESULTS_DIR / f"scan_{datetime.now():%Y-%m-%d_%H%M%S}.jsonl"
+
+def run_scan(csv_path: Path, out_path: Path | None = None, limit: int | None = None,
+             timeout: float = 30, poll: float = 0.5) -> Path:
+    """Scan every symbol in `csv_path`, write the JSONL results, and, if the scan
+    ran to the end, the watchlist. Returns the JSONL path."""
+    rows = read_screener_csv(csv_path)[:limit]
+    out_path = out_path or RESULTS_DIR / f"scan_{datetime.now():%Y-%m-%d_%H%M%S}.jsonl"
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     # Fail fast if TradingView isn't reachable or the indicator isn't on the chart
@@ -134,7 +137,7 @@ def main() -> None:
                 record = {"symbol": symbol, "scanned_at": datetime.now().isoformat(timespec="seconds")}
                 start = time.monotonic()
                 try:
-                    record.update(scan_symbol(symbol, args.timeout, args.poll))
+                    record.update(scan_symbol(symbol, timeout, poll))
                     status = scan_status(record)
                     if record.get("values_stale"):
                         status += "  (data-window values don't match the table; is the mouse over the chart?)"
@@ -159,6 +162,17 @@ def main() -> None:
 
     if completed:
         write_watchlist(out_path)
+    return out_path
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("csv", nargs="?", type=Path,
+                        help=f"TradingView screener export (default: newest CSV in {DATA_DIR})")
+    parser.add_argument("--out", type=Path, help="JSONL output path (default: results/scan_<timestamp>.jsonl)")
+    add_scan_options(parser)
+    args = parser.parse_args()
+    run_scan(args.csv or newest_csv(DATA_DIR), args.out, args.limit, args.timeout, args.poll)
 
 
 if __name__ == "__main__":

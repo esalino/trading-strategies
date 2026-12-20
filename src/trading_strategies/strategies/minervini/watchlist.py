@@ -11,6 +11,7 @@ plus their scan details.
 
 import argparse
 import json
+import re
 import sys
 from collections import Counter
 from pathlib import Path
@@ -38,17 +39,56 @@ MANDATORY_CRITERIA = {
     "Avg volume": "volume",
 }
 
-# Rows 10-15, matched the same way, with a short name for the printed summary.
-# Symbols passing every mandatory criterion are ranked by how many of these they
-# meet; ties go to the symbol meeting the criteria listed first.
+# Parsers for the measured value in the detail of an optional row's table value,
+# e.g. "yes (beat by 0.09 (2.5%), beat 11 qtrs in a row)" -> 2.5. Higher is better.
+# Each returns None when the row has no value ("no data", "need 6 quarters", ...).
+
+# A number as Pine's str.tostring writes it: "#.0" drops the leading zero (".6", "-.6")
+NUM = r"-?(?:\d+(?:\.\d*)?|\.\d+)"
+
+def trend_streak(detail: str) -> float | None:
+    """'up 2 qtrs, YoY 30.1% vs 12.0%' -> 2, 'down 3+ qtrs, ...' -> -3: quarters in a
+    row the YoY growth has risen, negative when it has fallen."""
+    m = re.search(r"\b(up|down) (\d+)\+? qtrs?\b", detail)
+    return None if m is None else int(m[2]) * (1 if m[1] == "up" else -1)
+
+
+def surprise_pct(detail: str) -> float | None:
+    """'beat by 0.09 (2.5%), ...' -> 2.5, 'missed by 0.10 (4.0%), ...' -> -4.0,
+    'met estimate, ...' -> 0. None when there is no estimate or it was zero."""
+    if detail.startswith("met estimate"):
+        return 0.0
+    m = re.search(rf"^(beat|missed) by {NUM} \(({NUM})%\)", detail)
+    return None if m is None else float(m[2]) * (1 if m[1] == "beat" else -1)
+
+
+def latest_eps(detail: str) -> float | None:
+    """'latest 2.37' -> 2.37"""
+    m = re.search(rf"^latest ({NUM})$", detail)
+    return None if m is None else float(m[1])
+
+
+def latest_growth_pct(detail: str) -> float | None:
+    """'latest 10.3%, 0 qtrs in a row' -> 10.3"""
+    m = re.search(rf"^latest ({NUM})%", detail)
+    return None if m is None else float(m[1])
+
+
+# Rows 10-15, matched the same way, in priority order, each with a short name for
+# the printed summary and a parser for the row's measured value. Symbols passing
+# every mandatory criterion are ranked by how many of these they meet. Ties are
+# broken row by row in this order: a symbol meeting the row ranks above one that
+# doesn't, then the higher measured value ranks higher (2 quarters of EPS trending
+# up beats 1; a 5% earnings beat beats a 2% one).
 OPTIONAL_CRITERIA = {
-    "Diluted EPS YoY growth trending up": "EPS trend",
-    "Revenue YoY growth trending up": "revenue trend",
-    "Net margin YoY growth trending up": "net margin trend",
-    "Latest qtr EPS beat estimate": "EPS beat",
-    "Latest qtr diluted EPS positive": "EPS positive",
-    "Latest qtr revenue up at least": "revenue growth",
+    "Diluted EPS YoY growth trending up": ("EPS trend", trend_streak),
+    "Revenue YoY growth trending up": ("revenue trend", trend_streak),
+    "Net margin YoY growth trending up": ("net margin trend", trend_streak),
+    "Latest qtr EPS beat estimate": ("EPS beat", surprise_pct),
+    "Latest qtr diluted EPS positive": ("EPS positive", latest_eps),
+    "Latest qtr revenue up at least": ("revenue growth", latest_growth_pct),
 }
+OPTIONAL_NAMES = [name for name, _ in OPTIONAL_CRITERIA.values()]
 
 
 def load_scan(path: Path) -> list[dict]:
@@ -56,8 +96,9 @@ def load_scan(path: Path) -> list[dict]:
         return [json.loads(line) for line in f if line.strip()]
 
 
-def passes(record: dict, prefix: str) -> bool:
-    """Whether the table row whose label starts with `prefix` says 'yes'.
+def row_value(record: dict, prefix: str) -> str:
+    """The table value of the row whose label starts with `prefix`, e.g.
+    'yes (rising 336 days)'.
 
     Raises KeyError if the table lacks that row, which means the scan ran
     against an older version of the indicator.
@@ -66,7 +107,19 @@ def passes(record: dict, prefix: str) -> bool:
     if len(matches) != 1:
         raise KeyError(f"expected one table row starting {prefix!r}, found {len(matches)}; "
                        "was the chart's indicator up to date?")
-    return matches[0].startswith("yes")
+    return matches[0]
+
+
+def passes(record: dict, prefix: str) -> bool:
+    """Whether the table row whose label starts with `prefix` says 'yes'."""
+    return row_value(record, prefix).startswith("yes")
+
+
+def row_detail(record: dict, prefix: str) -> str:
+    """The part of a row's value in parentheses: 'yes (latest 2.37)' -> 'latest 2.37'."""
+    value = row_value(record, prefix)
+    start, end = value.find("("), value.rfind(")")
+    return value[start + 1:end] if 0 <= start < end else ""
 
 
 def failed_mandatory(record: dict) -> list[str]:
@@ -79,11 +132,20 @@ def optional_met(record: dict) -> list[bool]:
     return [passes(record, prefix) for prefix in OPTIONAL_CRITERIA]
 
 
+def optional_measures(record: dict) -> list[float | None]:
+    """Measured value of each optional criterion, in priority order (see OPTIONAL_CRITERIA)."""
+    return [parse(row_detail(record, prefix)) for prefix, (_, parse) in OPTIONAL_CRITERIA.items()]
+
+
 def rank_key(record: dict) -> tuple:
-    """Sort key putting the most optional criteria met first, ties broken by
-    priority order (a symbol meeting the EPS trend beats one that doesn't)."""
+    """Sort key putting the most optional criteria met first. Ties are broken by
+    each optional criterion in priority order: meeting it first, then the higher
+    measured value, with no value last."""
     met = optional_met(record)
-    return (-sum(met), *(not m for m in met))
+    key = [-sum(met)]
+    for m, measure in zip(met, optional_measures(record)):
+        key += [not m, measure is None, -(measure or 0)]
+    return tuple(key)
 
 
 def build_watchlist(records: list[dict]) -> tuple[list[dict], dict[str, list[str]], dict[str, str]]:
@@ -112,7 +174,7 @@ def build_watchlist(records: list[dict]) -> tuple[list[dict], dict[str, list[str
 
 def optional_summary(record: dict) -> str:
     """e.g. 'optional 3/6 (EPS trend, revenue trend, EPS beat)'."""
-    met = [name for name, m in zip(OPTIONAL_CRITERIA.values(), optional_met(record)) if m]
+    met = [name for name, m in zip(OPTIONAL_NAMES, optional_met(record)) if m]
     return f"optional {len(met)}/{len(OPTIONAL_CRITERIA)}" + (f" ({', '.join(met)})" if met else "")
 
 
@@ -133,14 +195,16 @@ def scan_status(record: dict) -> str:
 
 def watchlist_entry(rank: int, record: dict) -> dict:
     """A passing symbol for the JSON watchlist: its rank and optional criteria up
-    front, then everything the scan recorded (table rows, data-window values, CSV row)."""
-    optional = dict(zip(OPTIONAL_CRITERIA.values(), optional_met(record)))
+    front, with the measured values that broke ties, then everything the scan recorded
+    (table rows, data-window values, CSV row)."""
+    optional = dict(zip(OPTIONAL_NAMES, optional_met(record)))
     return {
         "rank": rank,
         "tickerid": record["tickerid"],
         "symbol": record["symbol"],
         "optional_met_count": sum(optional.values()),
         "optional_met": optional,
+        "optional_measures": dict(zip(OPTIONAL_NAMES, optional_measures(record))),
         **{k: v for k, v in record.items() if k not in ("tickerid", "symbol")},
     }
 
